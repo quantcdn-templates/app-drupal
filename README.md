@@ -144,6 +144,13 @@ These are automatically provided by Quant Cloud:
 
 The template automatically falls back to legacy `MARIADB_*` variables for backward compatibility.
 
+### Installer lock
+
+Once the Drupal installer has finished, Apache refuses `/install.php` and `/core/install.php` with a 403. `.docker/quant/entrypoints/05-drupal-installer-lock.sh` asks drush at startup whether the installer has finished (`install_task` is `done`). If it has not (a new site, or an install in progress), the script checks again in the background and locks the installer as soon as setup finishes, so the browser install still works.
+
+- `QUANT_DRUPAL_INSTALLER` - Set to `open` and redeploy to keep the installer reachable, for example to reinstall a site. Remove it afterwards.
+- `QUANT_DRUPAL_INSTALLER_CHECK_INTERVAL` - Seconds between checks while the site is not installed (default: `30`)
+
 ### Redis Caching (Optional)
 
 Redis can significantly improve Drupal's performance by providing fast caching. Redis is **optional** and disabled by default.
