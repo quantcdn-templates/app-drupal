@@ -18,9 +18,20 @@ INTERVAL="${QUANT_DRUPAL_INSTALLER_CHECK_INTERVAL:-30}"
 
 # Drupal sets the state value install_task to "done" only when the installer finishes. A drush
 # bootstrap alone can succeed part way through a browser install, and a lock then would break it.
+#
+# Read the value straight from the key_value table. Do not use "drush state:get" or any other
+# command that boots the Drupal kernel: the installer keeps its caches in memory and never clears
+# the cache tables, so a full boot during an install saves a half-installed core.extension and
+# state to the database cache. The finished site then has no themes (500 errors, the "core"
+# fallback theme) and this check never sees "done". sql:query loads settings.php only.
+# The table prefix comes from the same variables as settings.php. (drush --db-prefix quotes the
+# table name in a form MySQL refuses.)
 is_installed() {
     [ -x "$DRUPAL_ROOT/vendor/bin/drush" ] || return 1
-    (cd "$DRUPAL_ROOT" && vendor/bin/drush state:get install_task 2>/dev/null) | grep -qx "done"
+    local table="${DB_PREFIX:-${MARIADB_PREFIX:-}}key_value"
+    (cd "$DRUPAL_ROOT" && vendor/bin/drush sql:query \
+        "SELECT value FROM ${table} WHERE collection = 'state' AND name = 'install_task'" 2>/dev/null) \
+        | grep -qx 's:4:"done";'
 }
 
 lock() {
