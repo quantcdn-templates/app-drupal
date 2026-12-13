@@ -45,6 +45,13 @@ jobs:
       contents: read
       packages: write
 
+    strategy:
+      # A failure on one PHP line must not cancel the other.
+      fail-fast: false
+      matrix:
+        # 8.4 publishes the existing tags; other lines add a -php<version> suffix to each tag.
+        php: ['8.4', '8.5']
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -69,9 +76,9 @@ jobs:
           # dev build picks up in-flight changes to the base image.
           # On main / tags / schedule, use the stable base tag.
           if [[ "${{ github.ref }}" == "refs/heads/develop" ]]; then
-            echo "php_version=8.4-dev" >> $GITHUB_OUTPUT
+            echo "php_version=${{ matrix.php }}-dev" >> $GITHUB_OUTPUT
           else
-            echo "php_version=8.4" >> $GITHUB_OUTPUT
+            echo "php_version=${{ matrix.php }}" >> $GITHUB_OUTPUT
           fi
           echo "Selected base PHP version tag: $(cat $GITHUB_OUTPUT | grep php_version | cut -d= -f2)"
 
@@ -158,6 +165,25 @@ jobs:
           echo "Generated tags: $TAGS"
           echo "tags=$TAGS" >> $GITHUB_OUTPUT
 
+      - name: Add the PHP line suffix to the tags
+        id: ptags
+        run: |
+          # The default PHP line keeps the existing tags; other lines get -php<version> on each tag.
+          TAGS=$(printf '%s' "$RAW_TAGS" | tr ',' '\n' | sed '/^[[:space:]]*$/d')
+          if [ "${{ matrix.php }}" != "8.4" ]; then
+            TAGS=$(printf '%s\n' "$TAGS" | sed 's/$/-php${{ matrix.php }}/')
+          fi
+          FIRST=$(printf '%s\n' "$TAGS" | head -1)
+          {
+            echo "tags<<EOF"
+            printf '%s\n' "$TAGS"
+            echo "EOF"
+            echo "first=$FIRST"
+          } >> "$GITHUB_OUTPUT"
+          printf 'Tags for PHP ${{ matrix.php }}:\n%s\n' "$TAGS"
+        env:
+          RAW_TAGS: ${{ steps.tags.outputs.tags }}
+
       - name: Build and push multi-arch image
         uses: docker/build-push-action@v7
         with:
@@ -165,11 +191,11 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           pull: true
-          tags: ${{ steps.tags.outputs.tags }}
+          tags: ${{ steps.ptags.outputs.tags }}
           build-args: |
             PHP_VERSION=${{ steps.base.outputs.php_version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=php${{ matrix.php }}
+          cache-to: type=gha,scope=php${{ matrix.php }},mode=max
           labels: |
             org.opencontainers.image.title=${{ github.event.repository.name }}
             org.opencontainers.image.description=${{ github.event.repository.description }}
@@ -180,7 +206,7 @@ jobs:
       - name: Test container startup
         run: |
           echo "Testing container startup..."
-          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
+          IMAGE="${{ steps.ptags.outputs.first }}"
 
           # Start container in background
           docker run -d --name test-container \
