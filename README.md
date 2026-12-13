@@ -7,6 +7,7 @@ A production-ready Drupal template designed for deployment on Quant Cloud. This 
 ## Features
 
 - **Drupal Latest**: Based on PHP 8.4 with all required extensions
+- **PHP 8.5** images are also published: each tag has a `-php8.5` variant (for example `:latest-php8.5`). The tags without a suffix stay on PHP 8.4.
 - **Composer Managed**: Modern Drupal development with dependency management
 - **Quant Cloud Integration**: Maps Quant Cloud's `DB_*` variables to Drupal standards
 - **Production Ready**: Includes proper configuration, security settings, and performance optimizations
