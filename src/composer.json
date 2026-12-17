@@ -18,7 +18,7 @@
         "composer/installers": "^2.3",
         "cweagans/composer-patches": "^1.7",
         "drupal/core-composer-scaffold": "^11",
-        "drupal/core-project-message": "^11",
+        "drupal/core-project-message": "^12",
         "drupal/core-recommended": "^11",
         "drupal/devel": "^5.3",
         "drupal/quantcdn": "^2.0",
