@@ -20,7 +20,7 @@ on:
       - 'v*'
   schedule:
     # Run daily at midnight UTC to pick up new framework releases
-    - cron: '0 0 * * *'
+    - cron: '37 3 * * *'
   workflow_dispatch:
     inputs:
       force_rebuild:
@@ -40,14 +40,21 @@ jobs:
   build-and-push:
     # Only run for quantcdn-templates organization
     if: github.repository_owner == 'quantcdn-templates'
-    runs-on: ${{ vars.RUNNER_TYPE || 'ubuntu-latest' }}
+    runs-on: ${{ contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && vars.QUANT_RUNS_ON_ARM64 && fromJSON(vars.QUANT_RUNS_ON_ARM64) || vars.RUNNER_TYPE || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write
 
+    strategy:
+      # A failure on one PHP line must not cancel the other.
+      fail-fast: false
+      matrix:
+        # 8.4 publishes the existing tags; other lines add a -php<version> suffix to each tag.
+        php: ['8.4', '8.5']
+
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
@@ -69,9 +76,9 @@ jobs:
           # dev build picks up in-flight changes to the base image.
           # On main / tags / schedule, use the stable base tag.
           if [[ "${{ github.ref }}" == "refs/heads/develop" ]]; then
-            echo "php_version=8.4-dev" >> $GITHUB_OUTPUT
+            echo "php_version=${{ matrix.php }}-dev" >> $GITHUB_OUTPUT
           else
-            echo "php_version=8.4" >> $GITHUB_OUTPUT
+            echo "php_version=${{ matrix.php }}" >> $GITHUB_OUTPUT
           fi
           echo "Selected base PHP version tag: $(cat $GITHUB_OUTPUT | grep php_version | cut -d= -f2)"
 
@@ -116,6 +123,10 @@ jobs:
           fi
 
           echo "Detected version: $VERSION"
+          if [[ ! "$VERSION" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
+            echo "::error::Unexpected version value, refusing to use it"
+            exit 1
+          fi
           echo "version=$VERSION" >> $GITHUB_OUTPUT
 
           # Parse semantic version components
@@ -129,11 +140,15 @@ jobs:
 
       - name: Generate image tags
         id: tags
+        env:
+          FRAMEWORK_VERSION: ${{ steps.version.outputs.version }}
+          FRAMEWORK_MAJOR: ${{ steps.version.outputs.major }}
+          FRAMEWORK_MINOR: ${{ steps.version.outputs.minor }}
         run: |
           IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
-          VERSION="${{ steps.version.outputs.version }}"
-          MAJOR="${{ steps.version.outputs.major }}"
-          MINOR="${{ steps.version.outputs.minor }}"
+          VERSION="${FRAMEWORK_VERSION}"
+          MAJOR="${FRAMEWORK_MAJOR}"
+          MINOR="${FRAMEWORK_MINOR}"
 
           TAGS=""
 
@@ -158,6 +173,25 @@ jobs:
           echo "Generated tags: $TAGS"
           echo "tags=$TAGS" >> $GITHUB_OUTPUT
 
+      - name: Add the PHP line suffix to the tags
+        id: ptags
+        run: |
+          # The default PHP line keeps the existing tags; other lines get -php<version> on each tag.
+          TAGS=$(printf '%s' "$RAW_TAGS" | tr ',' '\n' | sed '/^[[:space:]]*$/d')
+          if [ "${{ matrix.php }}" != "8.4" ]; then
+            TAGS=$(printf '%s\n' "$TAGS" | sed 's/$/-php${{ matrix.php }}/')
+          fi
+          FIRST=$(printf '%s\n' "$TAGS" | head -1)
+          {
+            echo "tags<<EOF"
+            printf '%s\n' "$TAGS"
+            echo "EOF"
+            echo "first=$FIRST"
+          } >> "$GITHUB_OUTPUT"
+          printf 'Tags for PHP ${{ matrix.php }}:\n%s\n' "$TAGS"
+        env:
+          RAW_TAGS: ${{ steps.tags.outputs.tags }}
+
       - name: Build and push multi-arch image
         uses: docker/build-push-action@v7
         with:
@@ -165,11 +199,11 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           pull: true
-          tags: ${{ steps.tags.outputs.tags }}
+          tags: ${{ steps.ptags.outputs.tags }}
           build-args: |
             PHP_VERSION=${{ steps.base.outputs.php_version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=php${{ matrix.php }}
+          cache-to: type=gha,scope=php${{ matrix.php }},mode=max
           labels: |
             org.opencontainers.image.title=${{ github.event.repository.name }}
             org.opencontainers.image.description=${{ github.event.repository.description }}
@@ -178,9 +212,11 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
 
       - name: Test container startup
+        env:
+          FIRST_IMAGE: ${{ steps.ptags.outputs.first }}
         run: |
           echo "Testing container startup..."
-          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
+          IMAGE="${FIRST_IMAGE}"
 
           # Start container in background
           docker run -d --name test-container \
@@ -214,15 +250,18 @@ jobs:
           fi
 
       - name: Summary
+        env:
+          FRAMEWORK_VERSION: ${{ steps.version.outputs.version }}
+          IMAGE_TAGS: ${{ steps.tags.outputs.tags }}
         run: |
           echo "## Build Summary" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Image:** \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}\`" >> $GITHUB_STEP_SUMMARY
-          echo "**Version:** \`${{ steps.version.outputs.version }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "**Version:** \`${FRAMEWORK_VERSION}\`" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### Tags pushed:" >> $GITHUB_STEP_SUMMARY
           echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          echo "${{ steps.tags.outputs.tags }}" | tr ',' '\n' >> $GITHUB_STEP_SUMMARY
+          echo "${IMAGE_TAGS}" | tr ',' '\n' >> $GITHUB_STEP_SUMMARY
           echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
 
   # Unattended runs (nightly schedule, push to main) have no one watching them.
@@ -231,14 +270,14 @@ jobs:
   notify:
     if: always() && github.repository_owner == 'quantcdn-templates' && github.event_name != 'workflow_dispatch'
     needs: build-and-push
-    runs-on: ubuntu-latest
+    runs-on: ${{ contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && vars.QUANT_RUNS_ON_X64 && fromJSON(vars.QUANT_RUNS_ON_X64) || 'ubuntu-latest' }}
     permissions:
       issues: write
 
     steps:
       - name: Open or update the build-failure issue
         if: needs.build-and-push.result == 'failure'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const marker = 'CI: image publish is failing';
@@ -271,7 +310,7 @@ jobs:
 
       - name: Close the build-failure issue once publishing recovers
         if: needs.build-and-push.result == 'success'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const marker = 'CI: image publish is failing';

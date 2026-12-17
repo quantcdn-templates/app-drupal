@@ -1,14 +1,16 @@
-# Quant Cloud: run on ARM64 to match the arm64 images the org builds.
+# Quant Cloud: run on X86_64 to match images built on standard GitHub runners.
 x-quant-labels:
-  quant.architecture: ARM64
+  quant.architecture: X86_64
 
 services:
   drupal:
+    image: ghcr.io/quantcdn-templates/app-drupal:latest
     build: .
     ports:
      - "80:80"
     volumes:
       - ./src/web/sites/default/files:/opt/drupal/web/sites/default/files
+      - drupal_private:/opt/drupal/private
     # Database environment variables will be provided by Quant Cloud
     # For local development, use docker-compose.override.yml
 
@@ -26,4 +28,6 @@ services:
       quant.type: none  # Don't deploy to Quant Cloud
 
 volumes:
+  # On Quant Cloud every named volume is persistent storage shared by all tasks.
+  drupal_private:
   mysql_data:

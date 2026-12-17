@@ -13,7 +13,7 @@ COPY src/composer.json src/composer.lock* src/settings.php src/services.yml src/
 # Copy composer patches BEFORE install so cweagans/composer-patches can find + apply them.
 COPY src/patches ./patches
 
-# Install PHP dependencies (cached until composer files change)
+# Install PHP dependencies from src/composer.lock (updated by Dependabot PRs; see .github/dependabot.yml).
 RUN set -eux; \
     export COMPOSER_HOME="$(mktemp -d)"; \
     composer config apcu-autoloader true; \
@@ -30,6 +30,11 @@ RUN if [ "$(ls -A /quant-entrypoint.d/)" ]; then chmod +x /quant-entrypoint.d/*;
 # Copy custom PHP configuration files (if any exist)
 COPY .docker/quant/php.ini.d/ /usr/local/etc/php/conf.d/
 
+# Drupal installer lock: Apache refuses install.php once the installer has finished
+# (see .docker/quant/entrypoints/05-drupal-installer-lock.sh)
+COPY .docker/quant/apache/drupal-installer-lock.conf /etc/apache2/conf-available/drupal-installer-lock.conf
+RUN a2enconf drupal-installer-lock
+
 # Set up permissions (rarely changes)
 RUN chmod +x /quant/deployment-scripts/* && \
     usermod -a -G www-data nobody && \
@@ -41,7 +46,10 @@ COPY src/ /opt/drupal/
 
 # Final setup that depends on source code
 RUN set -eux; \
-    chown -R www-data:www-data web/sites web/modules web/themes
+    chown -R www-data:www-data web/sites web/modules web/themes; \
+    mkdir -p /opt/drupal/private; \
+    chown www-data:www-data /opt/drupal/private; \
+    chmod 750 /opt/drupal/private
 
 # Set PATH
 ENV PATH=${PATH}:/opt/drupal/vendor/bin
